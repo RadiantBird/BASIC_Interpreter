@@ -253,17 +253,17 @@ public:
         return value == "LET" // ✓
             || value == "PRINT" // ✓
             || value == "INPUT"
-            || value == "IF"
-            || value == "THEN"
+            || value == "IF" // ✓
+            || value == "THEN" // ✓
             || value == "GOTO" // ✓
             || value == "FOR" // ✓
             || value == "TO" // ✓
             || value == "STEP" // ✓
             || value == "NEXT" // ✓
-            || value == "READ"
-            || value == "DATA"
+            || value == "READ" // ✓
+            || value == "DATA" // ✓
             || value == "REM" // ✓
-            || value == "END";
+            || value == "END"; // ✓
     }
 
     vector<Token> lex(string& line) {
@@ -339,33 +339,39 @@ public:
                 }
 
                 if (epos < line.size() && line[epos] == 'E') {
-                    buff += 'E';
-                    readpos = epos + 1;
+                    int exponentPos = epos + 1;
 
-                    // Spaces after E are allowed.
-                    while (readpos < line.size() &&
-                        (line[readpos] == ' ' || line[readpos] == '\t')) {
-                        readpos++;
+                    while (exponentPos < line.size() &&
+                        (line[exponentPos] == ' ' || line[exponentPos] == '\t')) {
+                        exponentPos++;
                     }
 
-                    // Sign belongs to the exponent here.
-                    if (readpos < line.size() &&
-                        (line[readpos] == '+' || line[readpos] == '-')) {
-                        buff += line[readpos];
-                        readpos++;
+                    if (exponentPos < line.size() &&
+                        (line[exponentPos] == '+' || line[exponentPos] == '-')) {
+                        exponentPos++;
                     }
 
-                    int exponentDigits = 0;
+                    if (exponentPos < line.size() &&
+                        std::isdigit(line[exponentPos])) {
+                        buff += 'E';
+                        readpos = epos + 1;
 
-                    while (readpos < line.size() &&
-                        std::isdigit(line[readpos])) {
-                        buff += line[readpos];
-                        readpos++;
-                        exponentDigits++;
-                    }
+                        while (readpos < line.size() &&
+                            (line[readpos] == ' ' || line[readpos] == '\t')) {
+                            readpos++;
+                        }
 
-                    if (exponentDigits == 0) {
-                        invalid = true;
+                        if (readpos < line.size() &&
+                            (line[readpos] == '+' || line[readpos] == '-')) {
+                            buff += line[readpos];
+                            readpos++;
+                        }
+
+                        while (readpos < line.size() &&
+                            std::isdigit(line[readpos])) {
+                            buff += line[readpos];
+                            readpos++;
+                        }
                     }
                 }
 
@@ -709,6 +715,112 @@ public:
                 variables[tokens[i].value] = data[dataPos];
                 dataPos++;
             }
+        }
+        else if (state == "IF") {
+            size_t comparePos = 0;
+            size_t thenPos = 0;
+
+            for (size_t i = 1; i < tokens.size(); i++) {
+                if (
+                    tokens[i].type == TokenType::op &&
+                    (
+                        tokens[i].value == "=" ||
+                        tokens[i].value == "<>" ||
+                        tokens[i].value == "<" ||
+                        tokens[i].value == ">" ||
+                        tokens[i].value == "<=" ||
+                        tokens[i].value == ">="
+                        )
+                    ) {
+                    comparePos = i;
+                    break;
+                }
+            }
+
+            for (size_t i = comparePos + 1; i < tokens.size(); i++) {
+                if (tokens[i].value == "THEN") {
+                    thenPos = i;
+                    break;
+                }
+            }
+
+            if (
+                comparePos == 0 ||
+                thenPos == 0 ||
+                thenPos + 1 >= tokens.size()
+                ) {
+                print("ERROR: invalid IF statement.\n");
+                std::exit(1);
+            }
+
+            if (tokens[thenPos + 1].type != TokenType::number) {
+                print("ERROR: line number was not found after THEN.\n");
+                std::exit(1);
+            }
+
+            vector<Token> leftTokens(
+                tokens.begin() + 1,
+                tokens.begin() + comparePos
+            );
+
+            vector<Token> rightTokens(
+                tokens.begin() + comparePos + 1,
+                tokens.begin() + thenPos
+            );
+
+            ExpressionParser leftParser(leftTokens, 0);
+            ExpressionParser rightParser(rightTokens, 0);
+
+            auto leftAst = leftParser.parse();
+            auto rightAst = rightParser.parse();
+
+            if (!leftAst || !rightAst) {
+                print("ERROR: invalid IF expression.\n");
+                std::exit(1);
+            }
+
+            double left = evaluate(*leftAst);
+            double right = evaluate(*rightAst);
+            string op = tokens[comparePos].value;
+
+            bool result = false;
+
+            if (op == "=") {
+                result = left == right;
+            }
+            else if (op == "<>") {
+                result = left != right;
+            }
+            else if (op == "<") {
+                result = left < right;
+            }
+            else if (op == ">") {
+                result = left > right;
+            }
+            else if (op == "<=") {
+                result = left <= right;
+            }
+            else if (op == ">=") {
+                result = left >= right;
+            }
+
+            if (result) {
+                int line = stoi(tokens[thenPos + 1].value);
+                auto it = program.find(line);
+
+                if (it == program.end()) {
+                    print("ERROR: line {} was not found.\n", line);
+                    std::exit(1);
+                }
+
+                programIt = it;
+                return;
+            }
+        }
+        else if (state == "END") {
+            // Don't they know, it's the end of the world~♪
+            programIt = program.end();
+            return;
         }
         else if (state == "DATA") {
             // already loaded.
