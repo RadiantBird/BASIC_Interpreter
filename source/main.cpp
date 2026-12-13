@@ -107,13 +107,24 @@ class ExpressionParser {
             if (!end() && peek().type == TokenType::lbrace) {
                 pos++;
 
-                auto argument = parseExpression();
+                auto left = parseExpression();
 
-                if (
-                    !argument ||
-                    end() ||
-                    peek().type != TokenType::rbrace
-                    ) {
+                if (!left) {
+                    return nullptr;
+                }
+
+                unique_ptr<Node> right = nullptr;
+
+                if (!end() && peek().type == TokenType::comma) {
+                    pos++;
+                    right = parseExpression();
+
+                    if (!right) {
+                        return nullptr;
+                    }
+                }
+
+                if (end() || peek().type != TokenType::rbrace) {
                     return nullptr;
                 }
 
@@ -123,17 +134,11 @@ class ExpressionParser {
                     Node{
                         NodeType::function,
                         name,
-                        std::move(argument)
+                        move(left),
+                        move(right)
                     }
                 );
             }
-
-            return std::make_unique<Node>(
-                Node{
-                    NodeType::identifier,
-                    name
-                }
-            );
         }
 
         // (expression)
@@ -266,8 +271,9 @@ class Machine {
     size_t dataPos = 0;
     unordered_map<string, pair<string, unique_ptr<Node>>> functions;
     vector<map<int, vector<Token>>::iterator> gosubStack = {};
+    unordered_map<string, vector<double>> arrays = {};
+    unordered_map<string, vector<vector<double>>> arrays2D = {};
 
-    // int programCounter = 0;
     map<int, vector<Token>>::iterator programIt;
 
     double evaluate(
@@ -292,6 +298,38 @@ class Machine {
 
         if (node.type == NodeType::function) {
             double arg = evaluate(*node.left, locals);
+
+            auto arrayIt = arrays.find(node.value);
+
+            if (arrayIt != arrays.end() && node.right == nullptr) {
+                int index = static_cast<int>(arg);
+
+                if (index < 0 || index >= arrayIt->second.size()) {
+                    print("ERROR: array index out of range.\n");
+                    std::exit(1);
+                }
+
+                return arrayIt->second[index];
+            }
+
+            auto array2DIt = arrays2D.find(node.value);
+
+            if (array2DIt != arrays2D.end() && node.right != nullptr) {
+                int x = static_cast<int>(arg);
+                int y = static_cast<int>(evaluate(*node.right, locals));
+
+                if (
+                    x < 0 ||
+                    x >= array2DIt->second.size() ||
+                    y < 0 ||
+                    y >= array2DIt->second[x].size()
+                    ) {
+                    print("ERROR: array index out of range.\n");
+                    std::exit(1);
+                }
+
+                return array2DIt->second[x][y];
+            }
 
             if (node.value == "SIN") {
                 return std::sin(arg);
@@ -377,7 +415,8 @@ public:
             || value == "DEF" // ✓
             || value == "GOSUB" // ✓
             || value == "RETURN" // ✓
-            || value == "STOP"; // ✓
+            || value == "STOP" // ✓
+            || value == "DIM"; // ✓
     }
 
     vector<Token> lex(string& line) {
@@ -616,22 +655,143 @@ public:
                 std::exit(1);
             }
 
-            if (tokens[2].type != TokenType::op || tokens[2].value != "=") {
-                print("ERROR: '=' was not found.\n");
-                std::exit(1);
-            }
-
             string name = tokens[1].value;
 
-            ExpressionParser parser(tokens, 3);
-            auto ast = parser.parse();
+            // LET A = ...
+            if (tokens[2].type == TokenType::op && tokens[2].value == "=") {
+                ExpressionParser parser(tokens, 3);
+                auto ast = parser.parse();
 
-            if (!ast) {
-                print("ERROR: invalid expression.\n");
+                if (!ast) {
+                    print("ERROR: invalid expression.\n");
+                    std::exit(1);
+                }
+
+                variables[name] = evaluate(*ast);
+            }
+            // LET A(...) = ...
+            else if (tokens[2].type == TokenType::lbrace) {
+                size_t commaPos = 0;
+                size_t rbracePos = 0;
+
+                for (size_t i = 3; i < tokens.size(); i++) {
+                    if (tokens[i].type == TokenType::comma) {
+                        commaPos = i;
+                    }
+
+                    if (tokens[i].type == TokenType::rbrace) {
+                        rbracePos = i;
+                        break;
+                    }
+                }
+
+                if (
+                    rbracePos == 0 ||
+                    rbracePos + 1 >= tokens.size() ||
+                    tokens[rbracePos + 1].type != TokenType::op ||
+                    tokens[rbracePos + 1].value != "="
+                    ) {
+                    print("ERROR: invalid array assignment.\n");
+                    std::exit(1);
+                }
+
+                // A(x)
+                if (commaPos == 0) {
+                    vector<Token> indexTokens(
+                        tokens.begin() + 3,
+                        tokens.begin() + rbracePos
+                    );
+
+                    ExpressionParser indexParser(indexTokens, 0);
+                    auto indexAst = indexParser.parse();
+
+                    if (!indexAst) {
+                        print("ERROR: invalid array index.\n");
+                        std::exit(1);
+                    }
+
+                    int index = static_cast<int>(evaluate(*indexAst));
+
+                    auto arrayIt = arrays.find(name);
+
+                    if (arrayIt == arrays.end()) {
+                        print("ERROR: array '{}' was not defined.\n", name);
+                        std::exit(1);
+                    }
+
+                    if (index < 0 || index >= arrayIt->second.size()) {
+                        print("ERROR: array index out of range.\n");
+                        std::exit(1);
+                    }
+
+                    ExpressionParser valueParser(tokens, rbracePos + 2);
+                    auto valueAst = valueParser.parse();
+
+                    if (!valueAst) {
+                        print("ERROR: invalid expression.\n");
+                        std::exit(1);
+                    }
+
+                    arrayIt->second[index] = evaluate(*valueAst);
+                }
+                // A(x,y)
+                else {
+                    vector<Token> xTokens(
+                        tokens.begin() + 3,
+                        tokens.begin() + commaPos
+                    );
+
+                    vector<Token> yTokens(
+                        tokens.begin() + commaPos + 1,
+                        tokens.begin() + rbracePos
+                    );
+
+                    ExpressionParser xParser(xTokens, 0);
+                    ExpressionParser yParser(yTokens, 0);
+
+                    auto xAst = xParser.parse();
+                    auto yAst = yParser.parse();
+
+                    if (!xAst || !yAst) {
+                        print("ERROR: invalid array index.\n");
+                        std::exit(1);
+                    }
+
+                    int x = static_cast<int>(evaluate(*xAst));
+                    int y = static_cast<int>(evaluate(*yAst));
+
+                    auto arrayIt = arrays2D.find(name);
+
+                    if (arrayIt == arrays2D.end()) {
+                        print("ERROR: array '{}' was not defined.\n", name);
+                        std::exit(1);
+                    }
+
+                    if (
+                        x < 0 ||
+                        x >= arrayIt->second.size() ||
+                        y < 0 ||
+                        y >= arrayIt->second[x].size()
+                        ) {
+                        print("ERROR: array index out of range.\n");
+                        std::exit(1);
+                    }
+
+                    ExpressionParser valueParser(tokens, rbracePos + 2);
+                    auto valueAst = valueParser.parse();
+
+                    if (!valueAst) {
+                        print("ERROR: invalid expression.\n");
+                        std::exit(1);
+                    }
+
+                    arrayIt->second[x][y] = evaluate(*valueAst);
+                }
+            }
+            else {
+                print("ERROR: invalid LET statement.\n");
                 std::exit(1);
             }
-
-            variables[name] = evaluate(*ast);
         }
         else if (state == "GOTO") {
             if (tokens.size() < 2) {
@@ -648,7 +808,6 @@ public:
             }
 
             programIt = it;
-            // programCounter = line;
             return; // do not move forward!
         }
         else if (state == "PRINT") {
@@ -661,12 +820,33 @@ public:
 
             while (begin < tokens.size()) {
                 size_t end = begin;
+                int depth = 0;
 
-                while (
-                    end < tokens.size() &&
-                    tokens[end].type != TokenType::comma
-                    ) {
+                while (end < tokens.size()) {
+                    if (tokens[end].type == TokenType::lbrace) {
+                        depth++;
+                    }
+                    else if (tokens[end].type == TokenType::rbrace) {
+                        depth--;
+
+                        if (depth < 0) {
+                            print("ERROR: invalid PRINT statement.\n");
+                            std::exit(1);
+                        }
+                    }
+                    else if (
+                        tokens[end].type == TokenType::comma &&
+                        depth == 0
+                        ) {
+                        break;
+                    }
+
                     end++;
+                }
+
+                if (depth != 0) {
+                    print("ERROR: invalid PRINT statement.\n");
+                    std::exit(1);
                 }
 
                 if (end == begin) {
@@ -697,10 +877,12 @@ public:
                     print("{}", evaluate(*ast));
                 }
 
-                begin = end + 1;
-
                 if (end < tokens.size()) {
                     print(" ");
+                    begin = end + 1;
+                }
+                else {
+                    begin = end;
                 }
             }
 
@@ -958,6 +1140,16 @@ public:
             }
 
             string name = tokens[1].value;
+
+            if (
+                name.size() < 3 ||
+                name[0] != 'F' ||
+                name[1] != 'N'
+                ) {
+                print("ERROR: function name must start with FN.\n");
+                std::exit(1);
+            }
+
             string parameter = tokens[3].value;
 
             ExpressionParser parser(tokens, 6);
@@ -976,7 +1168,6 @@ public:
         else if (state == "INPUT") {
             if (tokens.size() < 2) {
                 print("ERROR: invalid INPUT statement.\n");
-                print("NOTE: input must be a number(double).\n");
                 std::exit(1);
             }
 
@@ -991,6 +1182,7 @@ public:
 
                 if (!(std::cin >> value)) {
                     print("ERROR: invalid input.\n");
+                    print("NOTE: input must be a number(double).\n");
                     std::exit(1);
                 }
 
@@ -1028,6 +1220,58 @@ public:
             programIt = gosubStack.back();
             gosubStack.pop_back();
             return;
+        }
+        else if (state == "DIM") {
+            if (
+                tokens.size() < 5 ||
+                tokens[1].type != TokenType::identifier ||
+                tokens[2].type != TokenType::lbrace ||
+                tokens.back().type != TokenType::rbrace
+                ) {
+                print("ERROR: invalid DIM statement.\n");
+                std::exit(1);
+            }
+
+            string name = tokens[1].value;
+
+            // DIM A(10)
+            if (
+                tokens.size() == 5 &&
+                tokens[3].type == TokenType::number
+                ) {
+                int size = stoi(tokens[3].value);
+
+                if (size < 0) {
+                    print("ERROR: invalid array size.\n");
+                    std::exit(1);
+                }
+
+                arrays[name] = vector<double>(size + 1);
+            }
+            // DIM A(10,20)
+            else if (
+                tokens.size() == 7 &&
+                tokens[3].type == TokenType::number &&
+                tokens[4].type == TokenType::comma &&
+                tokens[5].type == TokenType::number
+                ) {
+                int sizeX = stoi(tokens[3].value);
+                int sizeY = stoi(tokens[5].value);
+
+                if (sizeX < 0 || sizeY < 0) {
+                    print("ERROR: invalid array size.\n");
+                    std::exit(1);
+                }
+
+                arrays2D[name] = vector<vector<double>>(
+                    sizeX + 1,
+                    vector<double>(sizeY + 1)
+                );
+            }
+            else {
+                print("ERROR: invalid DIM statement.\n");
+                std::exit(1);
+            }
         }
         else if (state == "END" || state == "STOP") {
             // Don't they know, it's the end of the world~♪
@@ -1121,7 +1365,6 @@ public:
         }
 
         programIt = program.begin();
-        // programCounter = programIt->first;
 
         while (programIt != program.end()) {
             execute(programIt->second);
