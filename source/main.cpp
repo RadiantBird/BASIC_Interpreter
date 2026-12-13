@@ -265,6 +265,7 @@ class Machine {
     vector<double> data;
     size_t dataPos = 0;
     unordered_map<string, pair<string, unique_ptr<Node>>> functions;
+    vector<map<int, vector<Token>>::iterator> gosubStack = {};
 
     // int programCounter = 0;
     map<int, vector<Token>>::iterator programIt;
@@ -373,7 +374,9 @@ public:
             || value == "DATA" // ✓
             || value == "REM" // ✓
             || value == "END" // ✓
-            || value == "DEF"; // ✓
+            || value == "DEF" // ✓
+            || value == "GOSUB"
+            || value == "RETURN";
     }
 
     vector<Token> lex(string& line) {
@@ -992,6 +995,38 @@ public:
 
                 variables[tokens[i].value] = value;
             }
+        }
+        else if (state == "GOSUB") {
+            if (tokens.size() < 2 || tokens[1].type != TokenType::number) {
+                print("ERROR: invalid GOSUB statement.\n");
+                std::exit(1);
+            }
+
+            int line = stoi(tokens[1].value);
+            auto it = program.find(line);
+
+            if (it == program.end()) {
+                print("ERROR: line {} was not found.\n", line);
+                std::exit(1);
+            }
+
+            auto returnIt = programIt;
+            returnIt++;
+
+            gosubStack.push_back(returnIt);
+
+            programIt = it;
+            return;
+        }
+        else if (state == "RETURN") {
+            if (gosubStack.empty()) {
+                print("ERROR: RETURN without GOSUB.\n");
+                std::exit(1);
+            }
+
+            programIt = gosubStack.back();
+            gosubStack.pop_back();
+            return;
         }
         else if (state == "END") {
             // Don't they know, it's the end of the world~♪
