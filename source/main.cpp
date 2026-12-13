@@ -28,6 +28,7 @@ using std::map;
 using std::unordered_map;
 using std::unique_ptr;
 using std::pair;
+using std::make_unique;
 
 using optstring = std::optional<std::string>;
 
@@ -81,29 +82,32 @@ class ExpressionParser {
         return tokens[pos];
     }
 
-    std::unique_ptr<Node> parsePrimary() {
+    unique_ptr<Node> parsePrimary() {
         if (end()) {
             return nullptr;
         }
 
         Token& token = peek();
 
+        // Number
         if (token.type == TokenType::number) {
+            string value = token.value;
             pos++;
 
-            return std::make_unique<Node>(
+            return make_unique<Node>(
                 Node{
                     NodeType::number,
-                    token.value
+                    value
                 }
             );
         }
 
+        // Identifier / Function / Array
         if (token.type == TokenType::identifier) {
             string name = token.value;
             pos++;
 
-            // Function call
+            // NAME(...)
             if (!end() && peek().type == TokenType::lbrace) {
                 pos++;
 
@@ -115,8 +119,10 @@ class ExpressionParser {
 
                 unique_ptr<Node> right = nullptr;
 
+                // NAME(x, y)
                 if (!end() && peek().type == TokenType::comma) {
                     pos++;
+
                     right = parseExpression();
 
                     if (!right) {
@@ -130,7 +136,7 @@ class ExpressionParser {
 
                 pos++;
 
-                return std::make_unique<Node>(
+                return make_unique<Node>(
                     Node{
                         NodeType::function,
                         name,
@@ -139,6 +145,13 @@ class ExpressionParser {
                     }
                 );
             }
+
+            return make_unique<Node>(
+                Node{
+                    NodeType::identifier,
+                    name
+                }
+            );
         }
 
         // (expression)
@@ -147,41 +160,53 @@ class ExpressionParser {
 
             auto expression = parseExpression();
 
-            if (
-                !expression ||
-                end() ||
-                peek().type != TokenType::rbrace
-                ) {
+            if (!expression) {
+                return nullptr;
+            }
+
+            if (end() || peek().type != TokenType::rbrace) {
                 return nullptr;
             }
 
             pos++;
+
             return expression;
         }
 
         return nullptr;
     }
 
-    std::unique_ptr<Node> parsePower() {
+    unique_ptr<Node> parsePower() {
         auto left = parsePrimary();
+
+        if (!left) {
+            return nullptr;
+        }
 
         if (end()) {
             return left;
         }
 
-        if (peek().type == TokenType::op && peek().value == "^") {
+        if (
+            peek().type == TokenType::op &&
+            peek().value == "^"
+            ) {
             string op = peek().value;
             pos++;
 
-            // ^ は右結合
+            // ^ is right-associative
             auto right = parsePower();
 
-            return std::make_unique<Node>(
+            if (!right) {
+                return nullptr;
+            }
+
+            return make_unique<Node>(
                 Node{
                     NodeType::binary,
                     op,
-                    std::move(left),
-                    std::move(right)
+                    move(left),
+                    move(right)
                 }
             );
         }
@@ -189,17 +214,20 @@ class ExpressionParser {
         return left;
     }
 
-    std::unique_ptr<Node> parseTerm() {
+    unique_ptr<Node> parseTerm() {
         auto left = parsePower();
+
+        if (!left) {
+            return nullptr;
+        }
 
         while (!end()) {
             Token& token = peek();
 
-            if (token.type != TokenType::op) {
-                break;
-            }
-
-            if (token.value != "*" && token.value != "/") {
+            if (
+                token.type != TokenType::op ||
+                (token.value != "*" && token.value != "/")
+                ) {
                 break;
             }
 
@@ -208,12 +236,16 @@ class ExpressionParser {
 
             auto right = parsePower();
 
-            left = std::make_unique<Node>(
+            if (!right) {
+                return nullptr;
+            }
+
+            left = make_unique<Node>(
                 Node{
                     NodeType::binary,
                     op,
-                    std::move(left),
-                    std::move(right)
+                    move(left),
+                    move(right)
                 }
             );
         }
@@ -221,17 +253,20 @@ class ExpressionParser {
         return left;
     }
 
-    std::unique_ptr<Node> parseExpression() {
+    unique_ptr<Node> parseExpression() {
         auto left = parseTerm();
+
+        if (!left) {
+            return nullptr;
+        }
 
         while (!end()) {
             Token& token = peek();
 
-            if (token.type != TokenType::op) {
-                break;
-            }
-
-            if (token.value != "+" && token.value != "-") {
+            if (
+                token.type != TokenType::op ||
+                (token.value != "+" && token.value != "-")
+                ) {
                 break;
             }
 
@@ -240,12 +275,16 @@ class ExpressionParser {
 
             auto right = parseTerm();
 
-            left = std::make_unique<Node>(
+            if (!right) {
+                return nullptr;
+            }
+
+            left = make_unique<Node>(
                 Node{
                     NodeType::binary,
                     op,
-                    std::move(left),
-                    std::move(right)
+                    move(left),
+                    move(right)
                 }
             );
         }
@@ -258,7 +297,7 @@ public:
         : tokens(tokens), pos(pos) {
     }
 
-    std::unique_ptr<Node> parse() {
+    unique_ptr<Node> parse() {
         return parseExpression();
     }
 };
