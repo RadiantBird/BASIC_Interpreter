@@ -362,7 +362,7 @@ public:
     bool isStatement(const string& value) {
         return value == "LET" // ✓
             || value == "PRINT" // ✓
-            || value == "INPUT"
+            || value == "INPUT" // ✓
             || value == "IF" // ✓
             || value == "THEN" // ✓
             || value == "GOTO" // ✓
@@ -375,8 +375,9 @@ public:
             || value == "REM" // ✓
             || value == "END" // ✓
             || value == "DEF" // ✓
-            || value == "GOSUB"
-            || value == "RETURN";
+            || value == "GOSUB" // ✓
+            || value == "RETURN" // ✓
+            || value == "STOP"; // ✓
     }
 
     vector<Token> lex(string& line) {
@@ -1028,7 +1029,7 @@ public:
             gosubStack.pop_back();
             return;
         }
-        else if (state == "END") {
+        else if (state == "END" || state == "STOP") {
             // Don't they know, it's the end of the world~♪
             programIt = program.end();
             return;
