@@ -1,0 +1,3 @@
+10 LET A = 1
+20 LET B = 2
+30 PRINT A + B

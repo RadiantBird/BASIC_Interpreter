@@ -1,0 +1,620 @@
+#include <iostream>
+#include <print>
+#include <string>
+#include <fstream>
+#include <optional>
+#include <vector>
+#include <map>
+#include <unordered_map>
+#include <memory>
+
+std::optional<std::string> loadString(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+
+    if (!file) {
+        return std::nullopt;
+    }
+
+    return std::string(
+        std::istreambuf_iterator<char>(file),
+        std::istreambuf_iterator<char>()
+    );
+}
+
+using std::print;
+using std::string;
+using std::vector;
+using std::map;
+using std::unordered_map;
+using std::unique_ptr;
+
+using optstring = std::optional<std::string>;
+
+/*
+usage:
+
+basic.exe <source>.bas: RUN
+basic.exe with no args: REPL
+*/
+enum TokenType {
+    unknown,
+    statement,
+    identifier,
+    literal,
+    number,
+    op,
+    newline
+};
+
+struct Token {
+    TokenType type = TokenType::unknown;
+    string value = "";
+};
+
+enum class NodeType {
+    number,
+    identifier,
+    binary
+};
+
+struct Node {
+    NodeType type;
+    string value;
+    unique_ptr<Node> left;
+    unique_ptr<Node> right;
+};
+
+class ExpressionParser {
+    vector<Token>& tokens;
+    size_t pos = 0;
+
+    bool end() {
+        return pos >= tokens.size();
+    }
+
+    Token& peek() {
+        return tokens[pos];
+    }
+
+    std::unique_ptr<Node> parsePrimary() {
+        if (end()) {
+            return nullptr;
+        }
+
+        Token& token = peek();
+
+        if (token.type == TokenType::number) {
+            pos++;
+
+            return std::make_unique<Node>(
+                Node{
+                    NodeType::number,
+                    token.value
+                }
+            );
+        }
+
+        if (token.type == TokenType::identifier) {
+            pos++;
+
+            return std::make_unique<Node>(
+                Node{
+                    NodeType::identifier,
+                    token.value
+                }
+            );
+        }
+
+        return nullptr;
+    }
+
+    std::unique_ptr<Node> parsePower() {
+        auto left = parsePrimary();
+
+        if (end()) {
+            return left;
+        }
+
+        if (peek().type == TokenType::op && peek().value == "^") {
+            string op = peek().value;
+            pos++;
+
+            // ^ は右結合
+            auto right = parsePower();
+
+            return std::make_unique<Node>(
+                Node{
+                    NodeType::binary,
+                    op,
+                    std::move(left),
+                    std::move(right)
+                }
+            );
+        }
+
+        return left;
+    }
+
+    std::unique_ptr<Node> parseTerm() {
+        auto left = parsePower();
+
+        while (!end()) {
+            Token& token = peek();
+
+            if (token.type != TokenType::op) {
+                break;
+            }
+
+            if (token.value != "*" && token.value != "/") {
+                break;
+            }
+
+            string op = token.value;
+            pos++;
+
+            auto right = parsePower();
+
+            left = std::make_unique<Node>(
+                Node{
+                    NodeType::binary,
+                    op,
+                    std::move(left),
+                    std::move(right)
+                }
+            );
+        }
+
+        return left;
+    }
+
+    std::unique_ptr<Node> parseExpression() {
+        auto left = parseTerm();
+
+        while (!end()) {
+            Token& token = peek();
+
+            if (token.type != TokenType::op) {
+                break;
+            }
+
+            if (token.value != "+" && token.value != "-") {
+                break;
+            }
+
+            string op = token.value;
+            pos++;
+
+            auto right = parseTerm();
+
+            left = std::make_unique<Node>(
+                Node{
+                    NodeType::binary,
+                    op,
+                    std::move(left),
+                    std::move(right)
+                }
+            );
+        }
+
+        return left;
+    }
+
+public:
+    ExpressionParser(vector<Token>& tokens, size_t pos)
+        : tokens(tokens), pos(pos) {
+    }
+
+    std::unique_ptr<Node> parse() {
+        return parseExpression();
+    }
+};
+
+class Machine {
+    map<int, vector<Token>> program = {};
+    unordered_map<string, double> variables = {};
+    // int programCounter = 0;
+    map<int, vector<Token>>::iterator programIt;
+
+    double evaluate(Node& node) {
+        if (node.type == NodeType::number) {
+            return std::stod(node.value);
+        }
+
+        if (node.type == NodeType::identifier) {
+            return variables[node.value];
+        }
+
+        double left = evaluate(*node.left);
+        double right = evaluate(*node.right);
+
+        if (node.value == "+") {
+            return left + right;
+        }
+        if (node.value == "-") {
+            return left - right;
+        }
+        if (node.value == "*") {
+            return left * right;
+        }
+        if (node.value == "/") {
+            return left / right;
+        }
+
+        return 0;
+    }
+    
+public:
+    bool isStatement(const string& value) {
+        return value == "LET"
+            || value == "PRINT"
+            || value == "INPUT"
+            || value == "IF"
+            || value == "THEN"
+            || value == "GOTO"
+            || value == "FOR"
+            || value == "TO"
+            || value == "STEP"
+            || value == "NEXT"
+            || value == "READ"
+            || value == "DATA"
+            || value == "REM"
+            || value == "END";
+    }
+
+    vector<Token> lex(string& line) {
+        vector<Token> tokens = {};
+        int readpos = 0;
+
+        while (readpos < line.size()) {
+            char c = line[readpos];
+
+            if (c == '\n') {
+                tokens.push_back({ TokenType::newline, "\n" });
+                readpos++;
+                continue;
+            }
+
+            if (c == ' ' || c == '\t' || c == '\r') {
+                readpos++;
+                continue;
+            }
+
+            if (std::isdigit(c) || c == '.') {
+                string buff = "";
+                bool hasDot = false;
+                bool invalid = false;
+                int mantissaDigits = 0;
+
+                // Mantissa
+                while (readpos < line.size()) {
+                    c = line[readpos];
+
+                    if (std::isdigit(c)) {
+                        mantissaDigits++;
+
+                        if (mantissaDigits > 9) {
+                            invalid = true;
+                        }
+
+                        buff += c;
+                        readpos++;
+                        continue;
+                    }
+
+                    if (c == '.') {
+                        if (hasDot) {
+                            invalid = true;
+                        }
+
+                        hasDot = true;
+                        buff += c;
+                        readpos++;
+                        continue;
+                    }
+
+                    break;
+                }
+
+                if (mantissaDigits == 0) {
+                    invalid = true;
+                }
+
+                // Spaces before E are allowed.
+                int epos = readpos;
+
+                while (epos < line.size() &&
+                    (line[epos] == ' ' || line[epos] == '\t')) {
+                    epos++;
+                }
+
+                if (epos < line.size() && line[epos] == 'E') {
+                    buff += 'E';
+                    readpos = epos + 1;
+
+                    // Spaces after E are allowed.
+                    while (readpos < line.size() &&
+                        (line[readpos] == ' ' || line[readpos] == '\t')) {
+                        readpos++;
+                    }
+
+                    // Sign belongs to the exponent here.
+                    if (readpos < line.size() &&
+                        (line[readpos] == '+' || line[readpos] == '-')) {
+                        buff += line[readpos];
+                        readpos++;
+                    }
+
+                    int exponentDigits = 0;
+
+                    while (readpos < line.size() &&
+                        std::isdigit(line[readpos])) {
+                        buff += line[readpos];
+                        readpos++;
+                        exponentDigits++;
+                    }
+
+                    if (exponentDigits == 0) {
+                        invalid = true;
+                    }
+                }
+
+                if (invalid) {
+                    tokens.push_back({ TokenType::unknown, buff });
+                }
+                else {
+                    tokens.push_back({ TokenType::number, buff });
+                }
+
+                continue;
+            }
+
+            if (c == '"') {
+                string buff = "";
+                readpos++;
+
+                while (readpos < line.size() && line[readpos] != '"') {
+                    buff += line[readpos];
+                    readpos++;
+                }
+
+                if (readpos < line.size()) {
+                    readpos++;
+                }
+
+                tokens.push_back({ TokenType::literal, buff });
+                continue;
+            }
+
+            if (std::isalpha(c)) {
+                string buff = "";
+
+                while (readpos < line.size()) {
+                    c = line[readpos];
+
+                    if (!std::isalnum(c)) {
+                        break;
+                    }
+
+                    buff += c;
+                    readpos++;
+                }
+
+                if (isStatement(buff)) {
+                    tokens.push_back({ TokenType::statement, buff });
+                }
+                else {
+                    tokens.push_back({ TokenType::identifier, buff });
+                }
+
+                continue;
+            }
+
+            if (
+                c == '+' ||
+                c == '-' ||
+                c == '*' ||
+                c == '/' ||
+                c == '^' ||
+                c == '=' ||
+                c == '<' ||
+                c == '>'
+                ) {
+                string buff = "";
+                buff += c;
+                readpos++;
+
+                if (readpos < line.size()) {
+                    char next = line[readpos];
+
+                    if (
+                        (c == '<' && next == '=') ||
+                        (c == '>' && next == '=') ||
+                        (c == '<' && next == '>')
+                        ) {
+                        buff += next;
+                        readpos++;
+                    }
+                }
+
+                tokens.push_back({ TokenType::op, buff });
+                continue;
+            }
+
+            tokens.push_back({ TokenType::unknown, string(1, c) });
+            readpos++;
+        }
+
+        return tokens;
+    }
+
+    void execute(vector<Token>& tokens) {
+        string state = "";
+        
+        if (tokens.empty()) {
+            print("WARNING: tokens are empty.\n");
+            goto next;
+        }
+
+        if (tokens[0].type != TokenType::statement) {
+            print("ERROR: unhuman statement.\n");
+            goto next;
+        }
+
+        state = tokens[0].value;
+
+        if (state == "LET") {
+            if (tokens.size() < 4) {
+                print("ERROR: invalid LET statement.\n");
+                std::exit(1);
+            }
+
+            if (tokens[1].type != TokenType::identifier) {
+                print("ERROR: identifier was not found.\n");
+                std::exit(1);
+            }
+
+            if (tokens[2].type != TokenType::op || tokens[2].value != "=") {
+                print("ERROR: '=' was not found.\n");
+                std::exit(1);
+            }
+
+            string name = tokens[1].value;
+
+            ExpressionParser parser(tokens, 3);
+            auto ast = parser.parse();
+
+            if (!ast) {
+                print("ERROR: invalid expression.\n");
+                std::exit(1);
+            }
+
+            variables[name] = evaluate(*ast);
+        }
+        else if (state == "GOTO") {
+            if (tokens.size() < 2) {
+                print("ERROR: invalid GOTO statement.\n");
+                std::exit(1);
+            }
+
+            int line = stoi(tokens[1].value);
+            auto it = program.find(line);
+
+            if (it == program.end()) {
+                print("ERROR: line {} was not found.\n", line);
+                std::exit(1);
+            }
+
+            programIt = it;
+            // programCounter = line;
+            return; // do not move forward!
+        }
+        else if (state == "PRINT") {
+            if (tokens.size() == 1) {
+                print("\n");
+                goto next;
+            }
+
+            if (tokens[1].type == TokenType::literal) {
+                print("{}\n", tokens[1].value);
+                goto next;
+            }
+
+            ExpressionParser parser(tokens, 1);
+            auto ast = parser.parse();
+
+            if (!ast) {
+                print("ERROR: invalid expression.\n");
+                std::exit(1);
+            }
+
+            print("{}\n", evaluate(*ast));
+        }
+        else if (state == "REM") {
+            // ignore it.
+        }
+        else {
+            print("ERROR: unknown statement '{}'.\n", state);
+            std::exit(1);
+        }
+
+        next:
+        programIt++;
+    }
+
+    void interpret(string& src) {
+        vector<Token> tokens = lex(src);
+        vector<Token> order = {};
+        vector<vector<Token>> tokenline = {};
+
+        for (Token& t : tokens) {
+            if (t.type == TokenType::newline) {
+                if (!order.empty()) {
+                    tokenline.push_back(order);
+                    order.clear();
+                }
+
+                continue;
+            }
+
+            order.push_back(t);
+        }
+
+        if (!order.empty()) {
+            tokenline.push_back(order);
+        }
+
+        for (vector<Token>& ts : tokenline) {
+            if (ts.empty()) {
+                continue;
+            }
+
+            if (ts[0].type != TokenType::number) {
+                print("ERROR: line number was not found.\n");
+                continue;
+            }
+
+            int lineNumber = std::stoi(ts[0].value);
+
+            program[lineNumber] = vector<Token>(
+                ts.begin() + 1,
+                ts.end()
+            );
+        }
+
+        if (program.empty()) {
+            print("WARNING: program file is empty.");
+            return;
+        }
+
+        programIt = program.begin();
+        // programCounter = programIt->first;
+
+        while (programIt != program.end()) {
+            execute(programIt->second);
+        }
+    }
+};
+
+int main(int argc, char* argv[]) {
+    Machine machine = Machine();
+
+    if (argc == 1) {
+        print("BASIC interpreter v 0.001\n");
+    }
+    else if (argc == 2) {
+        std::cout << "Run: " << argv[1] << '\n';
+        optstring fstring = loadString(argv[1]);
+        if (fstring.has_value()) {
+            string str = fstring.value();
+            machine.interpret(str);
+        }
+        else {
+            print("ERROR: Could not open the file.\n");
+        }
+    }
+    else {
+        print("ERROR: arguments are too much.\n");
+    }
+
+    return 0;
+}
