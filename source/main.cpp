@@ -969,6 +969,30 @@ public:
                 std::move(ast)
             };
         }
+        else if (state == "INPUT") {
+            if (tokens.size() < 2) {
+                print("ERROR: invalid INPUT statement.\n");
+                print("NOTE: input must be a number(double).\n");
+                std::exit(1);
+            }
+
+            for (size_t i = 1; i < tokens.size(); i++) {
+                if (tokens[i].type != TokenType::identifier) {
+                    continue;
+                }
+
+                double value = 0;
+
+                print("{}=? ", tokens[i].value);
+
+                if (!(std::cin >> value)) {
+                    print("ERROR: invalid input.\n");
+                    std::exit(1);
+                }
+
+                variables[tokens[i].value] = value;
+            }
+        }
         else if (state == "END") {
             // Don't they know, it's the end of the world~♪
             programIt = program.end();
