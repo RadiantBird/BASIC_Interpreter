@@ -43,7 +43,8 @@ enum TokenType {
     literal,
     number,
     op,
-    newline
+    newline,
+    comma
 };
 
 struct Token {
@@ -213,6 +214,9 @@ class Machine {
     map<int, vector<Token>> program = {};
     unordered_map<string, double> variables = {};
     vector<int> forStateStack = {};
+    vector<double> data;
+    size_t dataPos = 0;
+
     // int programCounter = 0;
     map<int, vector<Token>>::iterator programIt;
 
@@ -246,19 +250,19 @@ class Machine {
     
 public:
     bool isStatement(const string& value) {
-        return value == "LET"
-            || value == "PRINT"
+        return value == "LET" // ✓
+            || value == "PRINT" // ✓
             || value == "INPUT"
             || value == "IF"
             || value == "THEN"
-            || value == "GOTO"
-            || value == "FOR"
-            || value == "TO"
-            || value == "STEP"
-            || value == "NEXT"
+            || value == "GOTO" // ✓
+            || value == "FOR" // ✓
+            || value == "TO" // ✓
+            || value == "STEP" // ✓
+            || value == "NEXT" // ✓
             || value == "READ"
             || value == "DATA"
-            || value == "REM"
+            || value == "REM" // ✓
             || value == "END";
     }
 
@@ -276,6 +280,12 @@ public:
             }
 
             if (c == ' ' || c == '\t' || c == '\r') {
+                readpos++;
+                continue;
+            }
+
+            if (c == ',') {
+                tokens.push_back({ TokenType::comma, "," });
                 readpos++;
                 continue;
             }
@@ -515,20 +525,54 @@ public:
                 goto next;
             }
 
-            if (tokens[1].type == TokenType::literal) {
-                print("{}\n", tokens[1].value);
-                goto next;
+            size_t begin = 1;
+
+            while (begin < tokens.size()) {
+                size_t end = begin;
+
+                while (
+                    end < tokens.size() &&
+                    tokens[end].type != TokenType::comma
+                    ) {
+                    end++;
+                }
+
+                if (end == begin) {
+                    print("ERROR: invalid PRINT statement.\n");
+                    std::exit(1);
+                }
+
+                if (
+                    end - begin == 1 &&
+                    tokens[begin].type == TokenType::literal
+                    ) {
+                    print("{}", tokens[begin].value);
+                }
+                else {
+                    vector<Token> expression(
+                        tokens.begin() + begin,
+                        tokens.begin() + end
+                    );
+
+                    ExpressionParser parser(expression, 0);
+                    auto ast = parser.parse();
+
+                    if (!ast) {
+                        print("ERROR: invalid expression.\n");
+                        std::exit(1);
+                    }
+
+                    print("{}", evaluate(*ast));
+                }
+
+                begin = end + 1;
+
+                if (end < tokens.size()) {
+                    print(" ");
+                }
             }
 
-            ExpressionParser parser(tokens, 1);
-            auto ast = parser.parse();
-
-            if (!ast) {
-                print("ERROR: invalid expression.\n");
-                std::exit(1);
-            }
-
-            print("{}\n", evaluate(*ast));
+            print("\n");
         }
         else if (state == "FOR") {
             if (tokens.size() < 6) {
@@ -646,6 +690,29 @@ public:
 
             forStateStack.pop_back();
         }
+        else if (state == "READ") {
+            if (tokens.size() < 2) {
+                print("ERROR: invalid READ statement.\n");
+                std::exit(1);
+            }
+
+            for (size_t i = 1; i < tokens.size(); i++) {
+                if (tokens[i].type != TokenType::identifier) {
+                    continue;
+                }
+
+                if (dataPos >= data.size()) {
+                    print("ERROR: out of DATA.\n");
+                    std::exit(1);
+                }
+
+                variables[tokens[i].value] = data[dataPos];
+                dataPos++;
+            }
+        }
+        else if (state == "DATA") {
+            // already loaded.
+        }
         else if (state == "REM") {
             // ignore it.
         }
@@ -701,6 +768,32 @@ public:
         if (program.empty()) {
             print("WARNING: program file is empty.");
             return;
+        }
+
+        data.clear();
+        dataPos = 0;
+
+        for (auto& [line, ts] : program) {
+            if (ts.empty() || ts[0].value != "DATA") {
+                continue;
+            }
+
+            for (size_t i = 1; i < ts.size(); i++) {
+                if (ts[i].type == TokenType::number) {
+                    data.push_back(stod(ts[i].value));
+                    continue;
+                }
+
+                if (
+                    ts[i].type == TokenType::op &&
+                    ts[i].value == "-" &&
+                    i + 1 < ts.size() &&
+                    ts[i + 1].type == TokenType::number
+                    ) {
+                    data.push_back(-stod(ts[i + 1].value));
+                    i++;
+                }
+            }
         }
 
         programIt = program.begin();
