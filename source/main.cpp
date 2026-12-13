@@ -27,6 +27,7 @@ using std::vector;
 using std::map;
 using std::unordered_map;
 using std::unique_ptr;
+using std::pair;
 
 using optstring = std::optional<std::string>;
 
@@ -44,7 +45,9 @@ enum TokenType {
     number,
     op,
     newline,
-    comma
+    comma,
+    lbrace,
+    rbrace
 };
 
 struct Token {
@@ -55,7 +58,8 @@ struct Token {
 enum class NodeType {
     number,
     identifier,
-    binary
+    binary,
+    function
 };
 
 struct Node {
@@ -96,14 +100,58 @@ class ExpressionParser {
         }
 
         if (token.type == TokenType::identifier) {
+            string name = token.value;
             pos++;
+
+            // Function call
+            if (!end() && peek().type == TokenType::lbrace) {
+                pos++;
+
+                auto argument = parseExpression();
+
+                if (
+                    !argument ||
+                    end() ||
+                    peek().type != TokenType::rbrace
+                    ) {
+                    return nullptr;
+                }
+
+                pos++;
+
+                return std::make_unique<Node>(
+                    Node{
+                        NodeType::function,
+                        name,
+                        std::move(argument)
+                    }
+                );
+            }
 
             return std::make_unique<Node>(
                 Node{
                     NodeType::identifier,
-                    token.value
+                    name
                 }
             );
+        }
+
+        // (expression)
+        if (token.type == TokenType::lbrace) {
+            pos++;
+
+            auto expression = parseExpression();
+
+            if (
+                !expression ||
+                end() ||
+                peek().type != TokenType::rbrace
+                ) {
+                return nullptr;
+            }
+
+            pos++;
+            return expression;
         }
 
         return nullptr;
@@ -216,21 +264,79 @@ class Machine {
     vector<int> forStateStack = {};
     vector<double> data;
     size_t dataPos = 0;
+    unordered_map<string, pair<string, unique_ptr<Node>>> functions;
 
     // int programCounter = 0;
     map<int, vector<Token>>::iterator programIt;
 
-    double evaluate(Node& node) {
+    double evaluate(
+        Node& node,
+        const unordered_map<string, double>* locals = nullptr
+    ) {
         if (node.type == NodeType::number) {
             return std::stod(node.value);
         }
 
         if (node.type == NodeType::identifier) {
+            if (locals != nullptr) {
+                auto it = locals->find(node.value);
+
+                if (it != locals->end()) {
+                    return it->second;
+                }
+            }
+
             return variables[node.value];
         }
 
-        double left = evaluate(*node.left);
-        double right = evaluate(*node.right);
+        if (node.type == NodeType::function) {
+            double arg = evaluate(*node.left, locals);
+
+            if (node.value == "SIN") {
+                return std::sin(arg);
+            }
+            if (node.value == "COS") {
+                return std::cos(arg);
+            }
+            if (node.value == "TAN") {
+                return std::tan(arg);
+            }
+            if (node.value == "SQR") {
+                return std::sqrt(arg);
+            }
+            if (node.value == "EXP") {
+                return std::exp(arg);
+            }
+            if (node.value == "LOG") {
+                return std::log(arg);
+            }
+            if (node.value == "ABS") {
+                return std::abs(arg);
+            }
+            if (node.value == "ATN") {
+                return std::atan(arg);
+            }
+            if (node.value == "INT") {
+                return std::floor(arg);
+            }
+
+            auto it = functions.find(node.value);
+
+            if (it == functions.end()) {
+                print("ERROR: function '{}' was not found.\n", node.value);
+                std::exit(1);
+            }
+
+            auto& [parameter, body] = it->second;
+
+            unordered_map<string, double> functionLocals = {};
+            functionLocals[parameter] = arg;
+
+            return evaluate(*body, &functionLocals);
+        }
+
+        double left = evaluate(*node.left, locals);
+        double right = evaluate(*node.right, locals);
 
         if (node.value == "+") {
             return left + right;
@@ -243,6 +349,9 @@ class Machine {
         }
         if (node.value == "/") {
             return left / right;
+        }
+        if (node.value == "^") {
+            return std::pow(left, right);
         }
 
         return 0;
@@ -263,7 +372,8 @@ public:
             || value == "READ" // ✓
             || value == "DATA" // ✓
             || value == "REM" // ✓
-            || value == "END"; // ✓
+            || value == "END" // ✓
+            || value == "DEF"; // ✓
     }
 
     vector<Token> lex(string& line) {
@@ -286,6 +396,18 @@ public:
 
             if (c == ',') {
                 tokens.push_back({ TokenType::comma, "," });
+                readpos++;
+                continue;
+            }
+
+            if (c == '(') {
+                tokens.push_back({ TokenType::lbrace, "(" });
+                readpos++;
+                continue;
+            }
+
+            if (c == ')') {
+                tokens.push_back({ TokenType::rbrace, ")" });
                 readpos++;
                 continue;
             }
@@ -816,6 +938,36 @@ public:
                 programIt = it;
                 return;
             }
+        }
+        else if (state == "DEF") {
+            if (
+                tokens.size() < 7 ||
+                tokens[1].type != TokenType::identifier ||
+                tokens[2].type != TokenType::lbrace ||
+                tokens[3].type != TokenType::identifier ||
+                tokens[4].type != TokenType::rbrace ||
+                tokens[5].type != TokenType::op ||
+                tokens[5].value != "="
+                ) {
+                print("ERROR: invalid DEF statement.\n");
+                std::exit(1);
+            }
+
+            string name = tokens[1].value;
+            string parameter = tokens[3].value;
+
+            ExpressionParser parser(tokens, 6);
+            auto ast = parser.parse();
+
+            if (!ast) {
+                print("ERROR: invalid function expression.\n");
+                std::exit(1);
+            }
+
+            functions[name] = {
+                parameter,
+                std::move(ast)
+            };
         }
         else if (state == "END") {
             // Don't they know, it's the end of the world~♪
