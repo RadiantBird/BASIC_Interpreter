@@ -212,6 +212,7 @@ public:
 class Machine {
     map<int, vector<Token>> program = {};
     unordered_map<string, double> variables = {};
+    vector<int> forStateStack = {};
     // int programCounter = 0;
     map<int, vector<Token>>::iterator programIt;
 
@@ -528,6 +529,122 @@ public:
             }
 
             print("{}\n", evaluate(*ast));
+        }
+        else if (state == "FOR") {
+            if (tokens.size() < 6) {
+                print("ERROR: invalid FOR statement.\n");
+                std::exit(1);
+            }
+
+            if (tokens[1].type != TokenType::identifier ||
+                tokens[1].value.size() != 1) {
+                print("ERROR: invalid FOR variable.\n");
+                std::exit(1);
+            }
+
+            if (tokens[2].type != TokenType::op ||
+                tokens[2].value != "=") {
+                print("ERROR: '=' was not found.\n");
+                std::exit(1);
+            }
+
+            size_t toPos = 0;
+
+            for (size_t i = 3; i < tokens.size(); i++) {
+                if (tokens[i].value == "TO") {
+                    toPos = i;
+                    break;
+                }
+            }
+
+            if (toPos == 0) {
+                print("ERROR: TO was not found.\n");
+                std::exit(1);
+            }
+
+            string name = tokens[1].value;
+
+            ExpressionParser parser(tokens, 3);
+            auto ast = parser.parse();
+
+            if (!ast) {
+                print("ERROR: invalid FOR expression.\n");
+                std::exit(1);
+            }
+
+            variables[name] = evaluate(*ast);
+
+            forStateStack.push_back(programIt->first);
+        }
+        else if (state == "NEXT") {
+            if (tokens.size() < 2 || forStateStack.empty()) {
+                print("ERROR: invalid NEXT statement.\n");
+                std::exit(1);
+            }
+
+            int forLine = forStateStack.back();
+            auto forIt = program.find(forLine);
+
+            if (forIt == program.end()) {
+                print("ERROR: FOR statement was not found.\n");
+                std::exit(1);
+            }
+
+            vector<Token>& forTokens = forIt->second;
+            string name = forTokens[1].value;
+
+            if (tokens[1].value != name) {
+                print("ERROR: NEXT variable does not match FOR.\n");
+                std::exit(1);
+            }
+
+            size_t toPos = 0;
+            size_t stepPos = 0;
+
+            for (size_t i = 3; i < forTokens.size(); i++) {
+                if (forTokens[i].value == "TO") {
+                    toPos = i;
+                }
+                else if (forTokens[i].value == "STEP") {
+                    stepPos = i;
+                }
+            }
+
+            ExpressionParser endParser(forTokens, toPos + 1);
+            auto endAst = endParser.parse();
+
+            if (!endAst) {
+                print("ERROR: invalid TO expression.\n");
+                std::exit(1);
+            }
+
+            double end = evaluate(*endAst);
+            double step = 1;
+
+            if (stepPos != 0) {
+                ExpressionParser stepParser(forTokens, stepPos + 1);
+                auto stepAst = stepParser.parse();
+
+                if (!stepAst) {
+                    print("ERROR: invalid STEP expression.\n");
+                    std::exit(1);
+                }
+
+                step = evaluate(*stepAst);
+            }
+
+            variables[name] += step;
+
+            if (
+                (step > 0 && variables[name] <= end) ||
+                (step < 0 && variables[name] >= end)
+                ) {
+                programIt = forIt;
+                programIt++;
+                return;
+            }
+
+            forStateStack.pop_back();
         }
         else if (state == "REM") {
             // ignore it.
